@@ -67,6 +67,11 @@
             filter: drop-shadow(0 0 8px rgba(6, 182, 212, 0.6));
         }
     </style>
+
+    <!-- Firebase -->
+    <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
 </head>
 <body class="pb-32 md:pb-10 md:pl-64 min-h-screen selection:bg-electricCyan selection:text-deepNavy flex flex-col">
 
@@ -99,9 +104,9 @@
         </nav>
 
         <div class="mt-auto">
-            <a href="login.html" class="flex items-center gap-3 px-4 py-3 rounded-xl text-red-400 hover:bg-red-400/10 transition mt-4">
+            <button id="btn-logout-desktop" class="w-full flex items-center gap-3 px-4 py-3 rounded-xl text-red-400 hover:bg-red-400/10 transition mt-4 cursor-pointer">
                 <i class="ph ph-sign-out text-lg"></i> Déconnexion
-            </a>
+            </button>
         </div>
     </aside>
 
@@ -139,7 +144,7 @@
                 <div class="flex flex-col">
                     <p class="text-xs text-gray-400">Bienvenue 👋</p>
                     <div class="flex items-center gap-1.5 mt-0.5">
-                        <h2 class="text-lg font-bold">Franck S.</h2>
+                        <h2 id="user-display-name" class="text-lg font-bold">Chargement...</h2>
                         <!-- Verified Badge -->
                         <div class="flex items-center justify-center w-4 h-4 rounded-full bg-electricCyan text-[#000a1f]" title="Compte Vérifié">
                             <i class="ph-bold ph-check text-[10px]"></i>
@@ -737,26 +742,45 @@
             const skeletons = document.getElementById('skeletons');
             const content = document.getElementById('dashboard-content');
             
-            // --- State Management ---
-            let soldeTotal = 12450.00;
-            let soldeHidden = false;
-            let activePlansCount = 2;
-            
+        // --- Firebase Init ---
+        if (typeof firebase === 'undefined') {
+            console.error('Firebase SDK non chargé.');
+            throw new Error('Firebase SDK unavailable');
+        }
+        if (!firebase.apps.length) {
+            firebase.initializeApp({
+            apiKey: "AIzaSyBhxNsGN6el2sXHdU-98W2pKCuhgAAODgE",
+            authDomain: "africa-investment.firebaseapp.com",
+            projectId: "africa-investment",
+            storageBucket: "africa-investment.firebasestorage.app",
+            messagingSenderId: "779076381421",
+            appId: "1:779076381421:web:5ccab6ed84469718ba7ae4"
+            });
+        }
+        const auth = firebase.auth();
+        const db = firebase.firestore();
+
+        let currentUser = null;
+        let soldeTotal = 0;
+        let activePlansCount = 0;
+        let soldeHidden = false;
+
             const soldeHero = document.getElementById('solde-hero');
             const soldeRetrait = document.getElementById('solde-retrait');
             const toggleBalanceBtn = document.getElementById('toggle-balance');
             const activePlansEl = document.getElementById('active-plans');
-            
+
             function updateBalanceDisplay() {
                 const formatted = '$' + soldeTotal.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
                 const displayValue = soldeHidden ? '****' : formatted;
-                
+
                 if(soldeHero) soldeHero.textContent = displayValue;
                 if(soldeRetrait) soldeRetrait.textContent = displayValue;
-                
+                if(activePlansEl) activePlansEl.textContent = `${activePlansCount} Plans`;
+
                 if(toggleBalanceBtn) {
-                    toggleBalanceBtn.className = soldeHidden 
-                        ? 'ph-fill ph-eye-slash cursor-pointer hover:text-white transition' 
+                    toggleBalanceBtn.className = soldeHidden
+                        ? 'ph-fill ph-eye-slash cursor-pointer hover:text-white transition'
                         : 'ph-fill ph-eye cursor-pointer hover:text-white transition';
                 }
             }
@@ -768,56 +792,95 @@
                 });
             }
 
-            function addTransactionToDOM(title, amount, isDeposit) {
-                const now = new Date();
-                const timeString = "Aujourd'hui, " + now.toLocaleTimeString('fr-FR', {hour: '2-digit', minute:'2-digit'});
-                const amountText = (isDeposit ? '+' : '-') + '$' + parseFloat(amount).toFixed(2);
-                const colorClass = isDeposit ? 'text-white' : 'text-white';
-                const signEl = isDeposit 
-                    ? `<div class="w-10 h-10 rounded-full bg-blue-500/10 flex items-center justify-center text-blue-400 flex-shrink-0 animate-pulse"><i class="ph ph-bank text-lg"></i></div>`
+            // --- Firestore Transactions ---
+            function txToMillis(tx) {
+                if (!tx || !tx.createdAt) return 0;
+                if (typeof tx.createdAt.toMillis === 'function') return tx.createdAt.toMillis();
+                if (typeof tx.createdAt.seconds === 'number') return tx.createdAt.seconds * 1000;
+                return 0;
+            }
+
+            function buildTransactionsList(snapshot) {
+                const recentList = document.getElementById('recent-transactions');
+                const fullHistory = document.getElementById('historique-list');
+                
+                if(recentList) recentList.innerHTML = '';
+                if(fullHistory) fullHistory.innerHTML = '';
+
+                const txs = snapshot.docs
+                    .map((doc) => doc.data())
+                    .sort((a, b) => txToMillis(b) - txToMillis(a));
+
+                let count = 0;
+                txs.forEach((tx) => {
+                    // Render for History
+                    renderTransactionRow(tx, fullHistory, false, false);
+                    // Render typical recents (limit 5)
+                    if(count < 5) {
+                        renderTransactionRow(tx, recentList, false, true);
+                    }
+                    count++;
+                });
+
+                if (count === 0 && fullHistory) {
+                    fullHistory.innerHTML = '<p class="text-sm text-gray-500 p-4 text-center">Aucune transaction pour le moment.</p>';
+                    if(recentList) recentList.innerHTML = '<p class="text-xs text-gray-500 py-2">Aucune transaction récente.</p>';
+                }
+            }
+
+            function renderTransactionRow(tx, container, animate, isRecent) {
+                if(!container) return;
+                
+                // Formatting time safely
+                let timeString = '...';
+                if(tx.createdAt) {
+                    const date = tx.createdAt.toDate ? tx.createdAt.toDate() : new Date();
+                    timeString = date.toLocaleDateString('fr-FR', {day:'2-digit', month:'short'}) + ', ' + date.toLocaleTimeString('fr-FR', {hour: '2-digit', minute:'2-digit'});
+                }
+
+                const safeAmount = Number(tx.amount);
+                const amountValue = Number.isFinite(safeAmount) ? safeAmount : 0;
+                const amountText = (tx.type === 'deposit' ? '+' : '-') + '$' + amountValue.toFixed(2);
+                const colorClass = 'text-white';
+                const animClass = animate ? 'animate-[fadeIn_0.5s_ease-out]' : '';
+                
+                const isDeposit = tx.type === 'deposit';
+                const signEl = isDeposit
+                    ? `<div class="w-10 h-10 rounded-full bg-blue-500/10 flex items-center justify-center text-blue-400 flex-shrink-0"><i class="ph ph-bank text-lg"></i></div>`
                     : `<div class="w-10 h-10 rounded-full bg-orange-500/10 flex items-center justify-center text-orange-400 flex-shrink-0"><i class="ph ph-export text-lg"></i></div>`;
-                const statusSpan = isDeposit
+                
+                const statusSpan = tx.status === 'success'
                     ? `<span class="inline-block mt-1 px-2 py-0.5 bg-green-500/10 text-green-400 text-[9px] rounded uppercase font-bold tracking-wider">Succès</span>`
                     : `<span class="inline-block mt-1 px-2 py-0.5 bg-orange-500/10 text-orange-400 text-[9px] rounded uppercase font-bold tracking-wider">En attente</span>`;
 
-                const recentRowHTML = `
-                    <div class="flex items-center justify-between gap-2 p-0 py-3 border-b border-white/5 transition rounded-xl animate-[fadeIn_0.5s_ease-out]">
-                        <div class="flex-1 min-w-0 flex items-center gap-3">
-                            ${signEl}
-                            <div class="min-w-0">
-                                <p class="text-sm font-semibold text-white truncate">${title}</p>
-                                <p class="text-xs text-gray-500 truncate">${timeString}</p>
+                if (isRecent) {
+                    const rowHTML = `
+                        <div class="flex items-center justify-between gap-2 p-0 py-3 border-b border-white/5 transition rounded-xl ${animClass}">
+                            <div class="flex-1 min-w-0 flex items-center gap-3">
+                                ${signEl}
+                                <div class="min-w-0">
+                                    <p class="text-sm font-semibold text-white truncate">${tx.title}</p>
+                                    <p class="text-xs text-gray-500 truncate">${timeString}</p>
+                                </div>
+                            </div>
+                            <div class="text-right flex-shrink-0">
+                                <p class="text-sm font-bold ${colorClass}">${amountText}</p>
+                                ${statusSpan}
                             </div>
                         </div>
-                        <div class="text-right flex-shrink-0">
-                            <p class="text-sm font-bold ${colorClass}">${amountText}</p>
-                            ${statusSpan}
-                        </div>
-                    </div>
-                `;
-
-                // Remove the last child if needed (fake logic for display limitation)
-                const recentList = document.getElementById('recent-transactions');
-                if(recentList) {
-                    recentList.insertAdjacentHTML('afterbegin', recentRowHTML);
-                    if(recentList.children.length > 5) recentList.lastElementChild.remove();
-                }
-
-                // Add to history
-                const fullHistory = document.getElementById('historique-list');
-                if(fullHistory) {
-                    const statusHistSpan = isDeposit
+                    `;
+                    container.insertAdjacentHTML('beforeend', rowHTML);
+                } else {
+                    const statusHistSpan = tx.status === 'success'
                         ? `<span class="inline-block px-2 py-1 bg-green-500/10 text-green-400 text-[10px] rounded uppercase font-bold">Succès</span>`
                         : `<span class="inline-block px-2 py-1 bg-orange-500/10 text-orange-400 text-[10px] rounded uppercase font-bold">En attente</span>`;
-                    
                     const histSignEl = signEl.replace("w-10 h-10", "w-8 h-8").replace("text-lg", "");
-                    
-                    const histRowHTML = `
-                        <div class="flex items-center gap-2 p-4 border-b border-white/5 hover:bg-white/5 transition rounded-lg animate-[fadeIn_0.5s_ease-out]">
+                    const rowHTML = `
+                        <div class="flex items-center gap-2 p-4 border-b border-white/5 hover:bg-white/5 transition rounded-lg ${animClass}">
                             <div class="w-1/2 md:w-1/3 flex items-center gap-3">
                                 ${histSignEl}
                                 <div class="min-w-0 pr-2">
-                                    <p class="text-sm font-semibold truncate">${title}</p>
+                                    <p class="text-sm font-semibold truncate">${tx.title}</p>
                                     <p class="text-[10px] text-gray-500 md:hidden truncate">${timeString}</p>
                                 </div>
                             </div>
@@ -826,7 +889,25 @@
                             <div class="w-1/4 md:w-1/6 text-right">${statusHistSpan}</div>
                         </div>
                     `;
-                    fullHistory.insertAdjacentHTML('afterbegin', histRowHTML);
+                    container.insertAdjacentHTML('beforeend', rowHTML);
+                }
+            }
+
+            async function addTransactionToFirestore(title, amount, type) {
+                if (!currentUser) return;
+                const numericAmount = Number(amount);
+                if (!Number.isFinite(numericAmount) || numericAmount <= 0) return;
+                try {
+                    await db.collection('transactions').add({
+                        userId: currentUser.uid,
+                        title: title,
+                        amount: numericAmount,
+                        type: type, // 'deposit', 'withdrawal', 'investment'
+                        status: type === 'investment' ? 'success' : 'pending',
+                        createdAt: firebase.firestore.FieldValue.serverTimestamp()
+                    });
+                } catch (e) {
+                    console.error("Erreur ajout transaction:", e);
                 }
             }
 
@@ -839,6 +920,7 @@
                     e.preventDefault();
                     const amountInput = document.getElementById('depot-amount');
                     const amount = parseFloat(amountInput.value);
+                    if (!Number.isFinite(amount) || amount <= 0) return;
                     
                     const activeMethodBtn = depotForm.querySelector('.method-btn.active');
                     const methodText = activeMethodBtn ? activeMethodBtn.textContent.trim().replace(/\s*\n\s*/g, ' ').replace('OM', '').replace('MOMO', '').replace('Visa / MC', 'Visa/Mastercard').trim() : 'Non précisé';
@@ -860,21 +942,28 @@
                     const originalHtml = btn.innerHTML;
                     btn.innerHTML = '<i class="ph ph-spinner-gap animate-spin text-xl"></i> Redirection...';
                     
-                    setTimeout(() => { 
-                        // Simulate pending transaction locally
-                        addTransactionToDOM('Dépôt (En attente)', amount, true);
-                        window.open(waLink, '_blank');
-                        
-                        btn.innerHTML = '<span>Demande Envoyée !</span> <i class="ph ph-whatsapp-logo text-xl"></i>';
-                        btn.classList.add('bg-green-500');
-                        btn.classList.remove('bg-royalBlue');
-                        
-                        setTimeout(() => {
+                    setTimeout(async () => { 
+                        try {
+                            // Simulate pending transaction in DB
+                            await addTransactionToFirestore('Dépôt (En attente)', amount, 'deposit');
+                            window.open(waLink, '_blank');
+                            
+                            btn.innerHTML = '<span>Demande Envoyée !</span> <i class="ph ph-whatsapp-logo text-xl"></i>';
+                            btn.classList.add('bg-green-500');
+                            btn.classList.remove('bg-royalBlue');
+                            
+                            setTimeout(() => {
+                                btn.innerHTML = originalHtml;
+                                btn.classList.remove('bg-green-500');
+                                btn.classList.add('bg-royalBlue');
+                                depotForm.reset();
+                            }, 3000);
+                        } catch (error) {
+                            console.error("Erreur dépôt:", error);
                             btn.innerHTML = originalHtml;
                             btn.classList.remove('bg-green-500');
                             btn.classList.add('bg-royalBlue');
-                            depotForm.reset();
-                        }, 3000);
+                        }
                     }, 800);
                 });
             }
@@ -886,6 +975,7 @@
                     const amountInput = document.getElementById('retrait-amount');
                     const amount = parseFloat(amountInput.value);
                     const btn = document.getElementById('btn-submit-retrait');
+                    if (!Number.isFinite(amount) || amount <= 0) return;
                     
                     if(amount > soldeTotal) {
                         const originalHtml = btn.innerHTML;
@@ -919,22 +1009,36 @@
                     const originalHtml = btn.innerHTML;
                     btn.innerHTML = '<i class="ph ph-spinner-gap animate-spin text-xl"></i> Redirection...';
                     
-                    setTimeout(() => { 
-                        soldeTotal -= amount; // Deduct immediately locally for realism
-                        updateBalanceDisplay();
-                        addTransactionToDOM('Retrait (En attente)', amount, false);
-                        window.open(waLink, '_blank');
-                        
-                        btn.innerHTML = '<span>Demande Envoyée</span> <i class="ph ph-whatsapp-logo text-xl"></i>';
-                        btn.classList.replace('from-royalBlue', 'from-green-500');
-                        btn.classList.replace('to-electricCyan', 'to-green-400');
-                        
-                        setTimeout(() => {
+                    setTimeout(async () => { 
+                        try {
+                            // Update Firestore balance
+                            soldeTotal -= amount;
+                            if(currentUser) {
+                                await db.collection('users').doc(currentUser.uid).update({
+                                    balance: soldeTotal
+                                });
+                            }
+                            updateBalanceDisplay();
+                            
+                            await addTransactionToFirestore('Retrait (En attente)', amount, 'withdrawal');
+                            window.open(waLink, '_blank');
+                            
+                            btn.innerHTML = '<span>Demande Envoyée</span> <i class="ph ph-whatsapp-logo text-xl"></i>';
+                            btn.classList.replace('from-royalBlue', 'from-green-500');
+                            btn.classList.replace('to-electricCyan', 'to-green-400');
+                            
+                            setTimeout(() => {
+                                btn.innerHTML = originalHtml;
+                                btn.classList.replace('from-green-500', 'from-royalBlue');
+                                btn.classList.replace('to-green-400', 'to-electricCyan');
+                                retraitForm.reset();
+                            }, 3000);
+                        } catch (error) {
+                            console.error("Erreur retrait:", error);
                             btn.innerHTML = originalHtml;
                             btn.classList.replace('from-green-500', 'from-royalBlue');
                             btn.classList.replace('to-green-400', 'to-electricCyan');
-                            retraitForm.reset();
-                        }, 3000);
+                        }
                     }, 800);
                 });
             }
@@ -962,7 +1066,7 @@
             // --- Invest Logic ---
             const planBtns = document.querySelectorAll('.plan-btn');
             planBtns.forEach(btn => {
-                btn.addEventListener('click', () => {
+                btn.addEventListener('click', async () => {
                     const planName = btn.getAttribute('data-plan');
                     const planMin = parseFloat(btn.getAttribute('data-min'));
                     
@@ -982,11 +1086,22 @@
                     if(confirm(`Confirmez-vous l'investissement de $${amount} dans le plan ${planName} ?\nCe montant sera déduit de votre solde actuel.`)) {
                         soldeTotal -= amount;
                         activePlansCount++;
-                        if(activePlansEl) activePlansEl.textContent = `${activePlansCount} Plans`;
+                        
+                        if(currentUser) {
+                            try {
+                                await db.collection('users').doc(currentUser.uid).update({
+                                    balance: soldeTotal,
+                                    activePlans: activePlansCount
+                                });
+                            } catch (e) {
+                                console.error("Erreur mise à jour investissement:", e);
+                            }
+                        }
+                        
                         updateBalanceDisplay();
                         
                         // Transaction history with generic invest icon
-                        addTransactionToDOM(`Investissement : ${planName}`, amount, false);
+                        addTransactionToFirestore(`Investissement : ${planName}`, amount, 'investment');
                         
                         alert(`Félicitations ! Vous avez activé le plan ${planName}.`);
                         
@@ -1067,22 +1182,66 @@
                 });
             });
 
-            // --- Initialization (Skeletons) ---
-            // Simulate incredibly fast rendering/API fetch
-            setTimeout(() => {
-                skeletons.classList.add('opacity-0');
-                
-                setTimeout(() => {
-                    skeletons.classList.add('hidden');
-                    content.classList.remove('hidden');
+            // --- Auth Protection & Data Loading ---
+            auth.onAuthStateChanged(user => {
+                if (!user) {
+                    window.location.href = 'login.html';
+                } else {
+                    currentUser = user;
                     
-                    // Small delay to allow display:block to apply before animating opacity
+                    // Bind real-time user profile
+                    db.collection('users').doc(user.uid).onSnapshot(
+                        (doc) => {
+                            if (doc.exists) {
+                                const data = doc.data();
+                                soldeTotal = data.balance || 0;
+                                activePlansCount = data.activePlans || 0;
+                                
+                                const nameDisplay = document.getElementById('user-display-name');
+                                if(nameDisplay && data.fullName) nameDisplay.textContent = data.fullName;
+                                
+                                updateBalanceDisplay();
+                            }
+                        },
+                        (error) => {
+                            console.error("Erreur profil utilisateur:", error);
+                        }
+                    );
+
+                    // Bind real-time transactions
+                    db.collection('transactions')
+                        .where('userId', '==', user.uid)
+                        .onSnapshot(
+                            (snapshot) => {
+                                buildTransactionsList(snapshot);
+                            },
+                            (error) => {
+                                console.error("Erreur chargement transactions:", error);
+                            }
+                        );
+
+                    // Hide skeletons once auth resolves
                     setTimeout(() => {
-                        content.classList.remove('opacity-0');
-                    }, 50);
-                }, 500); // Wait for skeleton fade out
-                
-            }, 1200); // 1.2s skeleton display time
+                        skeletons.classList.add('opacity-0');
+                        setTimeout(() => {
+                            skeletons.classList.add('hidden');
+                            content.classList.remove('hidden');
+                            // Small delay to allow display:block to apply before animating opacity
+                            setTimeout(() => {
+                                content.classList.remove('opacity-0');
+                            }, 50);
+                        }, 500);
+                    }, 500);
+                }
+            });
+
+            // --- Logout Logic ---
+            const btnLogout = document.getElementById('btn-logout-desktop');
+            if(btnLogout) {
+                btnLogout.addEventListener('click', () => {
+                    auth.signOut();
+                });
+            }
         });
     </script>
 </body>
